@@ -20,7 +20,7 @@
   .drop.over{border-color:var(--acc);background:#eef4ff}
   .drop .big{font-weight:700}
   .drop .sm{font-size:12px;color:var(--sub);margin-top:4px}
-  .drop input{display:none}
+  .drop input{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
   .status{font-size:12px;margin-top:8px;color:var(--sub)}
   .status.ok{color:var(--ok)} .status.err{color:var(--err)} .status.warn{color:var(--warn)}
   textarea{width:100%;min-height:170px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;padding:10px;border:1px solid #cfd4dc;border-radius:6px;background:#fff;white-space:pre;overflow:auto;margin-top:10px}
@@ -39,6 +39,7 @@
   th{font-size:12px;color:var(--sub);font-weight:600;background:#fafafa}
   .r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
   tfoot td{font-weight:700;background:#fafafa}
+  @media(max-width:640px){th.r{width:auto!important}}
   .summary{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:12px}
   @media(max-width:640px){.summary{grid-template-columns:repeat(2,1fr)}}
   .stat{background:#fafafa;border:1px solid var(--line);border-radius:8px;padding:10px 12px}
@@ -49,7 +50,13 @@
   .btn.primary{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
   .btn.primary:disabled{opacity:.45;cursor:not-allowed}
   .btn.small{padding:5px 10px;font-size:12px}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
   .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+  .prog{display:block;width:100%;height:6px;margin-top:6px;accent-color:var(--acc)}
+  .prog[hidden]{display:none}
+  .drop{display:block;position:relative}
+  .drop.busy{opacity:.6;cursor:progress}
+  .drop:focus-within{outline:2px solid #bfdbfe;outline-offset:2px;border-color:var(--acc)}
   .msg{margin-top:10px;padding:10px 12px;border-radius:7px;font-size:13px;display:none}
   .msg.err{display:block;background:#fef2f2;color:var(--err);border:1px solid #fecaca}
   .msg.ok{display:block;background:#ecfdf5;color:var(--ok);border:1px solid #a7f3d0}
@@ -59,21 +66,23 @@
 <body>
 <div class="wrap">
   <h1>業者見積→自社見積コンバータ</h1>
-  <p class="lead">協力業者の見積PDFをそのまま貼り付け（またはドロップ）、総額ランクを選ぶだけで、粗利を乗せた自社見積とMF取込CSV（Shift-JIS）を作ります。処理はすべてこのブラウザ内で完結し、どこにも送信しません。</p>
+  <p class="lead">協力業者の見積PDF（スキャン・写真も可）をそのまま貼り付け（またはドロップ）、総額ランクを選ぶだけで、粗利を乗せた自社見積とMF取込CSV（Shift-JIS）を作ります。処理はすべてこのブラウザ内で完結し、どこにも送信しません。</p>
 
   <div class="card">
-    <h2>資料：業者見積のPDF</h2>
+    <h2>資料：業者見積のPDF・画像</h2>
     <label class="drop" id="drop">
-      <input type="file" id="file" accept="application/pdf,.pdf" multiple>
-      <div class="big">ここにPDFをドロップ ／ Ctrl+V（⌘V）で貼り付け ／ クリックして選択</div>
-      <div class="sm">複数ファイル可。文字が入ったPDF（業者の見積ソフト出力など）を読み取ります。スキャン画像のPDF・写真は読めません。</div>
+      <input type="file" id="file" accept="application/pdf,.pdf,image/png,image/jpeg,image/webp,image/gif,image/bmp" multiple>
+      <div class="big">ここにPDF・画像をドロップ ／ Ctrl+V（⌘V）で貼り付け ／ クリックして選択</div>
+      <div class="sm">複数ファイル可。文字が入ったPDFはそのまま読み取り、スキャンPDF・写真・スクリーンショットは文字認識（OCR）で読み取ります。文字認識の初回だけ文字認識用のデータ（約6MB）を読み込みます。画像はどこにも送信しません。</div>
     </label>
-    <div class="status" id="pdfStatus">PDF未読込。テキストを下の欄に直接貼り付けてもOKです。</div>
+    <div class="status" id="pdfStatus" role="status" aria-live="polite">PDF未読込。テキストを下の欄に直接貼り付けてもOKです。</div>
+    <progress class="prog" id="ocrBar" max="1" value="0" hidden></progress>
     <textarea id="src" placeholder="PDFを読むとここに文字が入ります（手で直せます）。&#10;テキスト貼り付けの場合：1行目に件名（任意）、以降「品名 金額」の行。"></textarea>
     <div class="hint">読み取り結果は「最初の数値の手前＝品名、最後の数値＝金額」として解釈します。小計・合計・消費税・◯%対象・値引の行は自動除外。件名は「工事名／件名／現場名」の行から取ります。</div>
     <div class="toolbar">
       <button class="btn small" id="fill" type="button">サンプルを入れる</button>
       <button class="btn small" id="clear" type="button">クリア</button>
+      <button class="btn small" id="reocr" type="button" disabled title="文字化けした時や、読み取りが崩れた時に使います">文字認識で読み直す</button>
     </div>
   </div>
 
@@ -127,6 +136,14 @@
   var KEN_RE   = /^(工事名|件名|現場名)[\s:：]*(.+)$/;
   var KEN_BLACK= /(年.*月|TEL|FAX|〒|御中|見積書|様$|株式会社|有限会社|見積り申し上げ|有効期限|担当者|納入|受渡|取引方法)/;
   var PDFJS_WORKER = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  // 文字認識（OCR）：スキャンPDF・写真用。ライブラリと日本語データは文字認識が必要になった時だけ読み込む
+  var OCR_LIB = "https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js";
+  var OCR_LANG = "jpn";
+  var OCR_MIN_CHARS = 20;  // ページ内の文字がこれ未満なら「スキャン」とみなして文字認識
+  var OCR_DPI = 300;       // 文字認識用にPDFページを画像化する解像度
+  var OCR_MAX_PX = 4200;   // 文字認識に渡す画像の長辺の上限（大きい写真は縮小）
+  var OCR_MIN_PX = 2000;   // これより小さい画像（スクショ等）は拡大してから認識
+  var OCR_PSM = "11";      // 文字認識のページ分割モード（11=まばらな文字。表の中の文字を拾いやすい）
   var HEADER = ["csv_type(変更不可)","行形式","取引先名称","件名","発行日","見積書番号","メモ","タグ","小計","消費税","合計金額","取引先敬称","取引先郵便番号","取引先都道府県","取引先住所1","取引先住所2","取引先部署","取引先担当者役職","取引先担当者氏名","自社担当者氏名","備考","受注ステータス","メール送信ステータス","郵送ステータス","ダウンロードステータス","品名","品目コード","単価","数量","単位","詳細","金額","品目消費税率"];
   var CSV_TYPE = "30301";
   var SAMPLE = "サンプル邸　改修工事（追加工事）\n給水配管工事 100,000\n建物内配管工事 400,000\n断熱材追加工事 150,000\nユニットバス床作成工事 90,000";
@@ -154,10 +171,23 @@
     if(!n || SKIP_RE.test(n) || LABEL_RE.test(n) || HEADER_RE.test(n)) return false;
     return true;
   }
+  // 文字認識した時だけ：小計・消費税・税込合計の行を金額の関係で除外（「小計」等の文字を読み違えた時の保険）
+  // 2行以上の明細のあとで ①それまでの合計と同額（小計） ②小計の10%（消費税） ③合計×1.1（税込合計） の行
+  var ocrMode=false;
+  function dropTotals(items, dropped){
+    var out=[], sum=0, sub=null;
+    items.forEach(function(it){
+      var a=it.cost, tf=Math.floor(sum*TAX_RATE), tr=Math.round(sum*TAX_RATE);
+      var isTotal = out.length>=2 && (a===sum || a===sum+tf || a===sum+tr || (sub!==null && (a===Math.floor(sub*TAX_RATE) || a===Math.round(sub*TAX_RATE))));
+      if(isTotal){ if(a===sum) sub=sum; dropped.push(it.name+" "+a); return; }
+      out.push(it); sum+=a;
+    });
+    return out;
+  }
   function parse(text){
     var lines=text.split(/\r?\n/);
     var ken=null, kenFallback=null, items=[], skipped=[], pending=null;
-    for(var i=0;i<lines.length;i++){ var L=fw2hw(lines[i]).trim(); var km=L.match(KEN_RE); if(km&&km[2].trim()){ ken=km[2].trim().replace(/\s*(TEL|FAX|Tel|Fax|〒|担当|電話|E-?mail).*$/,"").trim(); break; } }
+    for(var i=0;i<lines.length;i++){ var L=fw2hw(lines[i]).trim(); var km=L.match(KEN_RE); if(km&&km[2].trim()){ ken=km[2].trim().replace(/\s*(TEL|FAX|Tel|Fax|〒|担当|電話|E-?mail).*$/,"").replace(/^[*＊・.,、。:：;'"“”]+/,"").trim(); break; } }
     lines.forEach(function(raw){
       var line=fw2hw(raw).trim(); if(!line) return;
       if(KEN_RE.test(line)) return;
@@ -165,7 +195,8 @@
       var toks=line.split(/\s+/), first=-1, last=-1, nnum=0, hasUnit=false;
       for(var i=0;i<toks.length;i++){ if(isNum(toks[i])){ if(first<0) first=i; last=i; nnum++; } else if(UNIT_RE.test(toks[i])) hasUnit=true; }
       if(first>0){
-        var name=toks.slice(0,first).join(" ");
+        var nt=toks.slice(0,first); while(nt.length>1 && UNIT_RE.test(nt[nt.length-1])) nt.pop(); // 数量を読み落とした時に残る単位（式・本など）は品名から外す
+        var name=nt.join(" ");
         if(/^[※＊*]/.test(name) && pending) name=pending; // 注記行に数値が結合した場合は直前の品名
         var amt=Math.round(toNum(toks[last]));
         pending=null;
@@ -182,73 +213,255 @@
         if(kenFallback===null && !KEN_BLACK.test(line) && !KEN_BLACK.test(normName(line)) && !/^[※＊*■●・【]/.test(line)) kenFallback=raw.trim();
       }
     });
-    return {items:items, ken:ken||kenFallback||DEFAULT_KEN, skipped:skipped};
+    var dropped=[];
+    if(ocrMode){ items=dropTotals(items, dropped); skipped=skipped.concat(dropped); }
+    return {items:items, ken:ken||kenFallback||DEFAULT_KEN, skipped:skipped, dropped:dropped};
   }
 
-  // ====== PDF読み取り（pdf.js／ブラウザ内） ======
+  // ====== PDF・画像の読み取り（pdf.js＋文字認識tesseract.js／すべてブラウザ内） ======
   function setStatus(t,cls){ var s=$("pdfStatus"); s.textContent=t; s.className="status"+(cls?" "+cls:""); }
-  async function pdfToText(buf){
+  function setBar(v){ var b=$("ocrBar"); if(v==null){ b.hidden=true; return; } b.hidden=false; b.value=Math.max(0,Math.min(1,v)); }
+  var TOL=4, GAP=15; // TOL:同一行とみなす基準線差（pt）／GAP:同じセル塊とみなす行間（pt）
+  var NOTE=/^[※＊*■●]/;
+  // 座標つきの文字片 [{x,y,s}]（単位pt・yは上ほど大きい）→ 行テキストの配列
+  function itemsToLines(arr){
+    var out=[];
+    arr.sort(function(a,b){ return (b.y-a.y)||(a.x-b.x); });
+    // 1) 基準線でクラスタ → 行
+    var rows=[], cur=null;
+    arr.forEach(function(it){ if(cur && Math.abs(cur.y-it.y)<=TOL){ cur.items.push(it); } else { cur={y:it.y, items:[it]}; rows.push(cur); } });
+    rows.forEach(function(r){
+      r.items.sort(function(a,b){return a.x-b.x;});
+      var k=-1; for(var i=0;i<r.items.length;i++){ if(isNum(fw2hw(r.items[i].s))){ k=i; break; } }
+      r.left = (k<0? r.items : r.items.slice(0,k)).map(function(o){return o.s;}).join(" ");
+      r.num  = (k<0? "" : r.items.slice(k).map(function(o){return o.s;}).join(" "));
+      r.text = r.items.map(function(o){return o.s;}).join(" ");
+    });
+    // 2) 行間GAP以内で連なる行＝同じセル塊
+    var blocks=[], b=null;
+    rows.forEach(function(r,i){ if(b && (rows[i-1].y - r.y)<=GAP){ b.push(r); } else { b=[r]; blocks.push(b); } });
+    // 3) 塊に数値行が1つだけなら、塊の先頭（注記除く）の左列テキストを品名として数値と結合
+    blocks.forEach(function(bl){
+      var numRows=bl.filter(function(r){return r.num;});
+      var isTableNum=function(ns){ var t=ns.split(/\s+/), n=0, u=false; t.forEach(function(x){ var h=fw2hw(x); if(isNum(h)) n++; else if(UNIT_RE.test(h)) u=true; }); return n>=2||u; };
+      if(numRows.length===1 && isTableNum(numRows[0].num)){
+        var nr=numRows[0];
+        var nameRow=null; for(var i=0;i<bl.length;i++){ if(bl[i].left && !NOTE.test(bl[i].left)){ nameRow=bl[i]; break; } }
+        if(!nameRow) nameRow=nr;
+        out.push((nameRow.left||"") + " " + nr.num);
+        bl.forEach(function(r){ if(r!==nameRow && r.left) out.push(r.left); });
+      } else {
+        bl.forEach(function(r){ out.push(r.text); });
+      }
+    });
+    return out;
+  }
+
+  // ---- 文字認識（初回だけライブラリと日本語データを読み込み、以降は使い回す） ----
+  var ocrWorker=null, ocrOnLog=null;
+  function loadScript(src){
+    return new Promise(function(res,rej){
+      var s=document.createElement("script"); s.src=src; s.onload=res;
+      s.onerror=function(){ rej(new Error("文字認識ライブラリを読み込めませんでした。ネット接続を確認してください。")); };
+      document.head.appendChild(s);
+    });
+  }
+  function getOcrWorker(){
+    if(!ocrWorker){
+      ocrWorker=(async function(){
+        if(typeof Tesseract==="undefined") await loadScript(OCR_LIB);
+        try{ var w=await Tesseract.createWorker(OCR_LANG, 1, {logger:function(m){ if(ocrOnLog) ocrOnLog(m); }}); await w.setParameters({tessedit_pageseg_mode:OCR_PSM}); return w; }
+        catch(e){ throw new Error("文字認識の準備に失敗しました（日本語データを読み込めません。ネット接続を確認してください）。"); }
+      })();
+      ocrWorker.catch(function(){ ocrWorker=null; }); // 失敗したら次回やり直す
+    }
+    return ocrWorker;
+  }
+  // ---- 文字認識の前処理：傾きをまっすぐに直し、表の罫線を消す（罫線があると表の中が崩れやすい） ----
+  function grayOf(d,k){ return d[k]*0.299+d[k+1]*0.587+d[k+2]*0.114; }
+  function otsu(d){ // 大津の二値化しきい値
+    var h=new Float64Array(256), n=0;
+    for(var k=0;k<d.length;k+=16){ h[grayOf(d,k)|0]++; n++; }
+    var sum=0; for(var i=0;i<256;i++) sum+=i*h[i];
+    var sB=0, wB=0, best=0, thr=128;
+    for(var t=0;t<256;t++){ wB+=h[t]; if(!wB) continue; var wF=n-wB; if(!wF) break; sB+=t*h[t];
+      var mB=sB/wB, mF=(sum-sB)/wF, v=wB*wF*(mB-mF)*(mB-mF); if(v>best){ best=v; thr=t; } }
+    return thr;
+  }
+  // 傾き（度）を推定：文字の黒点を少しずつ傾けて横方向に集計し、行が最もくっきり分かれる角度を選ぶ
+  function estimateSkew(cv){
+    var s=Math.min(1, 1000/cv.width), w=Math.max(1,Math.round(cv.width*s)), h=Math.max(1,Math.round(cv.height*s));
+    var t=document.createElement("canvas"); t.width=w; t.height=h; var x=t.getContext("2d"); x.drawImage(cv,0,0,w,h);
+    var d=x.getImageData(0,0,w,h).data, thr=otsu(d), xs=[], ys=[];
+    for(var y=0;y<h;y++) for(var i=0;i<w;i++){ if(grayOf(d,(y*w+i)*4)<thr){ xs.push(i); ys.push(y); } }
+    if(xs.length<50) return 0;
+    var off=Math.ceil(w*0.06)+2, best=0, bestSc=-1;
+    for(var a=-3; a<=3.0001; a+=0.1){
+      var tn=Math.tan(a*Math.PI/180), hist=new Float64Array(h+2*off), sc=0;
+      for(var j=0;j<xs.length;j++) hist[Math.round(ys[j]-xs[j]*tn)+off]++;
+      for(var r=0;r<hist.length;r++) sc+=hist[r]*hist[r];
+      if(sc>bestSc){ bestSc=sc; best=a; }
+    }
+    return Math.round(best*10)/10;
+  }
+  function rotateCanvas(cv, deg){
+    var r=document.createElement("canvas"); r.width=cv.width; r.height=cv.height;
+    var x=r.getContext("2d"); x.fillStyle="#fff"; x.fillRect(0,0,r.width,r.height);
+    x.translate(r.width/2, r.height/2); x.rotate(-deg*Math.PI/180); x.drawImage(cv,-cv.width/2,-cv.height/2);
+    return r;
+  }
+  // 罫線を白で消す：長さminLen以上で、上下（左右）が白い「細くて長い線」だけを対象にする
+  function removeRules(cv){
+    var w=cv.width, h=cv.height, x=cv.getContext("2d"), im=x.getImageData(0,0,w,h), p=im.data;
+    // 罫線は細く薄くなりがちなので、文字用のしきい値より甘く「紙の地色より明らかに暗い」点を対象にする
+    var hist=new Float64Array(256), n=0; for(var k=0;k<p.length;k+=16){ hist[grayOf(p,k)|0]++; n++; }
+    var acc=0, bg=255; for(var g=255;g>=0;g--){ acc+=hist[g]; if(acc>=n*0.5){ bg=g; break; } } // 地色＝明るい側から半分の位置
+    var thr=(otsu(p)+bg)/2, dark=new Uint8Array(w*h);
+    for(var i=0;i<w*h;i++) dark[i]= grayOf(p,i*4)<thr ? 1:0;
+    var minLen=Math.round(Math.max(w,h)*0.04), T=Math.max(4, Math.round(Math.max(w,h)*0.003));
+    var kill=new Uint8Array(w*h);
+    function frac(a,b,fixed,horiz){ var n=0; for(var k=a;k<b;k++) n+= horiz? dark[fixed*w+k] : dark[k*w+fixed]; return n/(b-a); }
+    for(var y=0;y<h;y++){ var s=-1; for(var xx=0;xx<=w;xx++){ var v= xx<w && dark[y*w+xx]; if(v&&s<0) s=xx; if(!v&&s>=0){
+      if(xx-s>=minLen && (y-T<0 || frac(s,xx,y-T,true)<0.5) && (y+T>=h || frac(s,xx,y+T,true)<0.5)) for(var k=s;k<xx;k++) kill[y*w+k]=1; s=-1; } } }
+    for(var xx=0;xx<w;xx++){ var s=-1; for(var y=0;y<=h;y++){ var v= y<h && dark[y*w+xx]; if(v&&s<0) s=y; if(!v&&s>=0){
+      if(y-s>=minLen && (xx-T<0 || frac(s,y,xx-T,false)<0.5) && (xx+T>=w || frac(s,y,xx+T,false)<0.5)) for(var k=s;k<y;k++) kill[k*w+xx]=1; s=-1; } } }
+    for(var i=0;i<w*h;i++) if(kill[i]){ p[i*4]=p[i*4+1]=p[i*4+2]=255; }
+    x.putImageData(im,0,0);
+  }
+  function prepareForOcr(cv){ var a=estimateSkew(cv); if(Math.abs(a)>=0.2) cv=rotateCanvas(cv,a); removeRules(cv); return {cv:cv, skew:a}; }
+  // 文字認識でよくある読み違いを直す（数字の中のO/l、桁区切りの「.」、エ事→工事）
+  function fixOcrToken(t){
+    t=t.replace(/^[|｜_\[\]「」『』]+|[|｜_\[\]「」『』]+$/g,"").replace(/^[ー一—―\-]{2,}|[ー一—―\-]{2,}$/g,"");
+    if(/^[¥￥]?[\dOoIl|,.，．]+円?$/.test(t) && (t.match(/\d/g)||[]).length>=2) t=t.replace(/[Oo]/g,"0").replace(/[Il|]/g,"1");
+    var m=t.match(/^([¥￥]?)(\d{1,3}(?:[.,，．]+\d{3})+)(円?)$/);
+    if(m) t=m[1]+m[2].replace(/[.,，．]+/g,",")+m[3];
+    return t.replace(/エ事/g,"工事");
+  }
+  var JUNK_RE=/^[|｜\-_=~〜ー一—―…・.,:;'"`、。]+$/;
+  // canvas → 座標つきの文字片（pt換算）。pxPerPtが不明（画像）なら行の高さから推定
+  async function ocrCanvas(cv, pxPerPt){
+    var w=await getOcrWorker();
+    cv=prepareForOcr(cv).cv;
+    var r=await w.recognize(cv, {}, {text:false, blocks:true});
+    var lines=[];
+    (r.data.blocks||[]).forEach(function(bk){ (bk.paragraphs||[]).forEach(function(pg){ (pg.lines||[]).forEach(function(l){ if(l.words&&l.words.length) lines.push(l); }); }); });
+    if(!lines.length) return [];
+    if(!pxPerPt){ // 本文の行の高さ≒12ptとみなす
+      var hs=lines.map(function(l){ return l.bbox.y1-l.bbox.y0; }).filter(function(h){ return h>4; }).sort(function(a,b){ return a-b; });
+      pxPerPt = hs.length? hs[Math.floor(hs.length/2)]/12 : 1;
+    }
+    var items=[];
+    lines.forEach(function(l){
+      var lh=l.bbox.y1-l.bbox.y0, bl=l.baseline, segs=[], seg=null;
+      var words=l.words.slice().sort(function(a,b){ return a.bbox.x0-b.bbox.x0; });
+      // 近い単語はつなげる（日本語は1文字ずつ区切られがち）、離れていれば別の欄
+      words.forEach(function(wd){
+        var t=(wd.text||"").replace(/\s+/g,""); if(!t) return;
+        if(seg && wd.bbox.x0-seg.x1 <= lh*0.6){ seg.s+=t; seg.x1=wd.bbox.x1; }
+        else { seg={x0:wd.bbox.x0, x1:wd.bbox.x1, s:t}; segs.push(seg); }
+      });
+      segs.forEach(function(sg){
+        var s=fixOcrToken(sg.s); if(!s || JUNK_RE.test(s)) return;
+        var xm=(sg.x0+sg.x1)/2;
+        var yb = (bl && bl.x1!==bl.x0)? bl.y0+(bl.y1-bl.y0)*(xm-bl.x0)/(bl.x1-bl.x0) : l.bbox.y1;
+        items.push({x:sg.x0/pxPerPt, y:(cv.height-yb)/pxPerPt, s:s});
+      });
+    });
+    return items;
+  }
+  async function ocrPdfPage(page){
+    var base=page.getViewport({scale:1});
+    var scale=Math.min(OCR_DPI/72, OCR_MAX_PX/Math.max(base.width,base.height));
+    var vp=page.getViewport({scale:scale});
+    var cv=document.createElement("canvas"); cv.width=Math.ceil(vp.width); cv.height=Math.ceil(vp.height);
+    var ctx=cv.getContext("2d"); ctx.fillStyle="#fff"; ctx.fillRect(0,0,cv.width,cv.height);
+    await page.render({canvasContext:ctx, viewport:vp}).promise;
+    try{ return await ocrCanvas(cv, scale); } finally { cv.width=cv.height=0; }
+  }
+  async function imageToCanvas(file){
+    var url=URL.createObjectURL(file);
+    try{
+      var img=await new Promise(function(res,rej){
+        var im=new Image(); im.onload=function(){ res(im); };
+        im.onerror=function(){ rej(new Error("画像「"+file.name+"」を開けませんでした（JPEG・PNGで保存し直してください）。")); };
+        im.src=url;
+      });
+      var long=Math.max(img.naturalWidth,img.naturalHeight);
+      var k= long<OCR_MIN_PX ? Math.min(3, OCR_MIN_PX/long) : Math.min(1, OCR_MAX_PX/long);
+      var cv=document.createElement("canvas"); cv.width=Math.round(img.naturalWidth*k); cv.height=Math.round(img.naturalHeight*k);
+      var ctx=cv.getContext("2d"); ctx.fillStyle="#fff"; ctx.fillRect(0,0,cv.width,cv.height); ctx.drawImage(img,0,0,cv.width,cv.height);
+      return cv;
+    } finally { URL.revokeObjectURL(url); }
+  }
+
+  // PDF 1ファイル → テキスト。文字の少ないページ（スキャン）は文字認識。forceなら全ページ文字認識
+  async function pdfToText(buf, force, onOcr){
     if(typeof pdfjsLib==="undefined") throw new Error("PDF読取ライブラリ（pdf.js）が読み込めていません。ネット接続を確認してください。");
     pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
     var pdf = await pdfjsLib.getDocument({data:buf}).promise;
-    var out=[], chars=0, TOL=4, GAP=15; // TOL:同一行とみなす基準線差／GAP:同じセル塊とみなす行間
-    var NOTE=/^[※＊*■●]/;
+    var out=[], chars=0, ocrPages=0;
     for(var p=1;p<=pdf.numPages;p++){
       var page=await pdf.getPage(p); var tc=await page.getTextContent();
-      var arr=[];
-      tc.items.forEach(function(it){ var s=(it.str||""); if(!s.trim()) return; arr.push({x:it.transform[4], y:it.transform[5], s:s.trim()}); chars+=s.length; });
-      arr.sort(function(a,b){ return (b.y-a.y)||(a.x-b.x); });
-      // 1) 基準線でクラスタ → 行
-      var rows=[], cur=null;
-      arr.forEach(function(it){ if(cur && Math.abs(cur.y-it.y)<=TOL){ cur.items.push(it); } else { cur={y:it.y, items:[it]}; rows.push(cur); } });
-      rows.forEach(function(r){
-        r.items.sort(function(a,b){return a.x-b.x;});
-        var k=-1; for(var i=0;i<r.items.length;i++){ if(isNum(fw2hw(r.items[i].s))){ k=i; break; } }
-        r.left = (k<0? r.items : r.items.slice(0,k)).map(function(o){return o.s;}).join(" ");
-        r.num  = (k<0? "" : r.items.slice(k).map(function(o){return o.s;}).join(" "));
-        r.text = r.items.map(function(o){return o.s;}).join(" ");
-      });
-      // 2) 行間GAP以内で連なる行＝同じセル塊
-      var blocks=[], b=null;
-      rows.forEach(function(r,i){ if(b && (rows[i-1].y - r.y)<=GAP){ b.push(r); } else { b=[r]; blocks.push(b); } });
-      // 3) 塊に数値行が1つだけなら、塊の先頭（注記除く）の左列テキストを品名として数値と結合
-      blocks.forEach(function(bl){
-        var numRows=bl.filter(function(r){return r.num;});
-        var isTableNum=function(ns){ var t=ns.split(/\s+/), n=0, u=false; t.forEach(function(x){ var h=fw2hw(x); if(isNum(h)) n++; else if(UNIT_RE.test(h)) u=true; }); return n>=2||u; };
-        if(numRows.length===1 && isTableNum(numRows[0].num)){
-          var nr=numRows[0];
-          var nameRow=null; for(var i=0;i<bl.length;i++){ if(bl[i].left && !NOTE.test(bl[i].left)){ nameRow=bl[i]; break; } }
-          if(!nameRow) nameRow=nr;
-          out.push((nameRow.left||"") + " " + nr.num);
-          bl.forEach(function(r){ if(r!==nameRow && r.left) out.push(r.left); });
-        } else {
-          bl.forEach(function(r){ out.push(r.text); });
-        }
-      });
-      out.push("");
+      var arr=[], pc=0;
+      tc.items.forEach(function(it){ var s=(it.str||""); if(!s.trim()) return; arr.push({x:it.transform[4], y:it.transform[5], s:s.trim()}); pc+=s.replace(/\s/g,"").length; });
+      if(force || pc<OCR_MIN_CHARS){
+        onOcr(p, pdf.numPages);
+        arr=await ocrPdfPage(page); ocrPages++;
+        arr.forEach(function(o){ chars+=o.s.length; });
+      } else chars+=pc;
+      out=out.concat(itemsToLines(arr)); out.push("");
+      page.cleanup();
     }
-    return {text:out.join("\n"), pages:pdf.numPages, chars:chars};
+    return {text:out.join("\n"), pages:pdf.numPages, chars:chars, ocrPages:ocrPages};
   }
-  async function loadPdfFiles(files){
-    var list=Array.prototype.filter.call(files,function(f){ return /pdf$/i.test(f.name)||f.type==="application/pdf"; });
-    if(!list.length){ setStatus("PDFファイルではありません。","err"); return; }
-    setStatus("PDFを読み取り中…");
-    var texts=[], pages=0, chars=0;
+  async function imageToText(file){
+    var arr=await ocrCanvas(await imageToCanvas(file), null);
+    return {text:itemsToLines(arr).join("\n")+"\n", chars:arr.reduce(function(a,o){ return a+o.s.length; },0)};
+  }
+
+  var busy=false, lastFiles=null;
+  function isPdf(f){ return /\.pdf$/i.test(f.name)||f.type==="application/pdf"; }
+  function isImage(f){ return /^image\//.test(f.type)||/\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name); }
+  async function loadFiles(files, force){
+    if(busy) return;
+    var list=Array.prototype.filter.call(files,function(f){ return isPdf(f)||isImage(f); });
+    if(!list.length){ setStatus("PDFまたは画像（JPEG・PNGなど）ではありません。","err"); return; }
+    busy=true; $("drop").classList.add("busy"); $("reocr").disabled=true;
+    setStatus("読み取り中…"); setBar(null);
+    var texts=[], pages=0, imgs=0, chars=0, ocrUnits=0;
     try{
       for(var i=0;i<list.length;i++){
-        var r=await pdfToText(await list[i].arrayBuffer());
-        texts.push(r.text); pages+=r.pages; chars+=r.chars;
+        var f=list[i], label=(list.length>1? "ファイル"+(i+1)+"/"+list.length+"・" : "");
+        var where="";
+        ocrOnLog=function(m){
+          if(m.status==="recognizing text"){ setStatus("文字認識中… "+where+" "+Math.round(m.progress*100)+"%"); setBar(m.progress); }
+          else { setStatus("文字認識の準備中…（初回のみ文字認識用のデータ約6MBを読み込みます）"); setBar(0); }
+        };
+        if(isPdf(f)){
+          var r=await pdfToText(await f.arrayBuffer(), force, function(p,n){ where=label+(n>1? p+"/"+n+"ページ目" : "1ページ"); setStatus("文字認識中… "+where); setBar(0); });
+          texts.push(r.text); pages+=r.pages; chars+=r.chars; ocrUnits+=r.ocrPages;
+        } else {
+          where=label+"画像"; setStatus("文字認識中… "+where); setBar(0);
+          var ri=await imageToText(f);
+          texts.push(ri.text); imgs++; chars+=ri.chars; ocrUnits++;
+        }
       }
-    }catch(e){ setStatus("読み取り失敗："+(e.message||e),"err"); return; }
+    }catch(e){ setStatus("読み取り失敗："+(e&&e.message||e),"err"); return; }
+    finally{ ocrOnLog=null; setBar(null); busy=false; $("drop").classList.remove("busy"); lastFiles=list; $("reocr").disabled=!list.some(isPdf); }
     $("src").value=texts.join("\n");
+    ocrMode = ocrUnits>0;
     update();
-    var n=parse($("src").value).items.length;
-    if(chars===0) setStatus("文字が見つかりません（スキャン画像のPDFの可能性）。テキストを直接貼り付けてください。","err");
-    else if(n===0) setStatus("PDFは読めましたが「品名 金額」の行を認識できませんでした（"+pages+"ページ）。下の欄を手で整えてください。","warn");
-    else setStatus("PDF読取OK："+list.length+"ファイル・"+pages+"ページ → 明細 "+n+"行を認識。下の欄で修正できます。","ok");
+    var pr=parse($("src").value), n=pr.items.length;
+    var ocrNote= pr.dropped.length? "（小計・消費税・合計と同額の "+pr.dropped.length+"行は除外）" : "";
+    var ocrPg=ocrUnits-imgs;
+    var what=[pages? "PDF "+list.filter(isPdf).length+"ファイル・"+pages+"ページ"+(ocrPg? "（うち文字認識 "+ocrPg+"ページ）":"") : "", imgs? "画像"+imgs+"枚（文字認識）" : ""].filter(Boolean).join("＋");
+    if(chars===0) setStatus("文字を読み取れませんでした（"+what+"）。画像が粗い・暗い・大きく傾いている可能性があります。テキストを直接貼り付けてください。","err");
+    else if(n===0) setStatus("読み取りましたが「品名 金額」の行を認識できませんでした（"+what+"）。下の欄を手で整えてください。","warn");
+    else if(ocrUnits) setStatus("読取OK："+what+" → 明細 "+n+"行を認識"+ocrNote+"。文字認識は数字や漢字を読み違えることがあります。品名と金額を元の見積と照合してください。","warn");
+    else setStatus("読取OK："+what+" → 明細 "+n+"行を認識。下の欄で修正できます。","ok");
   }
   // テスト・外部連携用フック（ArrayBufferを渡す）
-  window.mfLoadPdfBuffer = async function(buf,name){ var f=new File([buf], name||"input.pdf", {type:"application/pdf"}); await loadPdfFiles([f]); };
+  window.mfLoadPdfBuffer = async function(buf,name){ var f=new File([buf], name||"input.pdf", {type:"application/pdf"}); await loadFiles([f]); };
 
   // ====== CSV ======
   function esc(v){ v=(v==null)?"":String(v); return /[",\r\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v; }
@@ -319,17 +532,18 @@
   var drop=$("drop");
   ["dragenter","dragover"].forEach(function(ev){ drop.addEventListener(ev,function(e){ e.preventDefault(); drop.classList.add("over"); }); });
   ["dragleave","drop"].forEach(function(ev){ drop.addEventListener(ev,function(e){ e.preventDefault(); drop.classList.remove("over"); }); });
-  drop.addEventListener("drop",function(e){ if(e.dataTransfer&&e.dataTransfer.files.length) loadPdfFiles(e.dataTransfer.files); });
-  $("file").addEventListener("change",function(e){ if(e.target.files.length) loadPdfFiles(e.target.files); e.target.value=""; });
+  drop.addEventListener("drop",function(e){ if(e.dataTransfer&&e.dataTransfer.files.length) loadFiles(e.dataTransfer.files); });
+  $("file").addEventListener("change",function(e){ if(e.target.files.length) loadFiles(e.target.files); e.target.value=""; });
   document.addEventListener("paste",function(e){
     var files=[]; var cd=e.clipboardData; if(!cd) return;
     for(var i=0;i<cd.items.length;i++){ var it=cd.items[i]; if(it.kind==="file"){ var f=it.getAsFile(); if(f) files.push(f); } }
-    if(files.length){ e.preventDefault(); loadPdfFiles(files); }
+    if(files.length){ e.preventDefault(); loadFiles(files); }
   });
 
   $("src").addEventListener("input",update);
-  $("fill").addEventListener("click",function(){ $("src").value=SAMPLE; setStatus("サンプル（テキスト）を入れました。"); update(); });
-  $("clear").addEventListener("click",function(){ $("src").value=""; setStatus("PDF未読込。テキストを下の欄に直接貼り付けてもOKです。"); update(); });
+  $("fill").addEventListener("click",function(){ if(busy) return; ocrMode=false; $("src").value=SAMPLE; setStatus("サンプル（テキスト）を入れました。"); update(); });
+  $("clear").addEventListener("click",function(){ if(busy) return; ocrMode=false; $("src").value=""; lastFiles=null; $("reocr").disabled=true; setStatus("PDF未読込。テキストを下の欄に直接貼り付けてもOKです。"); update(); });
+  $("reocr").addEventListener("click",function(){ if(lastFiles) loadFiles(lastFiles, true); });
   $("dl").addEventListener("click",download);
   update();
 })();
